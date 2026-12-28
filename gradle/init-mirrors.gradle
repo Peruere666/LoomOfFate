@@ -1,0 +1,48 @@
+def lofLocalCache = new File(System.getProperty('user.home'), '.gradle/lof-maven')
+
+allprojects { p ->
+    if (lofLocalCache.isDirectory()) {
+        p.repositories {
+            maven {
+                name = 'LofLocalFabricCache'
+                url = lofLocalCache.toURI()
+                metadataSources {
+                    mavenPom()
+                    artifact()
+                }
+            }
+        }
+    }
+    p.repositories.whenObjectAdded { r ->
+        if (r instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def u = r.url.toString()
+            if (u.startsWith('https://repo.maven.apache.org/maven2')) {
+                r.setUrl('https://maven.aliyun.com/repository/central')
+            } else if (u.startsWith('https://libraries.minecraft.net')) {
+                r.content {
+                    includeGroupByRegex 'com\\.mojang(\\..*)?'
+                    includeGroup 'net.minecraft'
+                    includeGroup 'ca.weblite'
+                    includeGroup 'com.paulscode'
+                }
+            } else if (u.startsWith('https://maven.fabricmc.net')) {
+                r.content {
+                    includeGroupByRegex 'net\\.fabricmc(\\..*)?'
+                    includeGroup 'org.ow2.asm'
+                    includeGroup 'org.spongepowered'
+                    includeGroup 'io.github.llamalad7'
+                }
+            } else if (u.startsWith('https://maven.minecraftforge.net')) {
+                r.content {
+                    excludeGroup 'org.scala-lang'
+                    excludeGroup 'org.apache.httpcomponents'
+                    excludeGroup 'commons-logging'
+                    excludeGroup 'org.apache.commons'
+                    excludeGroup 'com.google.guava'
+                    excludeGroup 'com.google.code.gson'
+                    excludeGroup 'io.netty'
+                }
+            }
+        }
+    }
+}

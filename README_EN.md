@@ -5,68 +5,56 @@
 > [!NOTE]
 > The name of this project is inspired by *Genshin Impact*. All documentation and localization outside Simplified Chinese were translated by AI without human review—if you spot any errors or awkward phrasing, feedback and corrections are very welcome. Thank you!
 
-A client-side enchantment table RNG solver, predictor, and safe auto-drop helper for **Minecraft Java 26.4.1 (Fabric)**.
+A cross-generation, client-side enchantment table RNG solver, predictor, and safe auto-drop helper for **Minecraft Java 1.12.2 → 26.4.1**.
 
-- **Minecraft**: `26.4.1` (Unobfuscated)
-- **Loader**: Fabric Loader `>=0.20.1` + Fabric API (`0.170.1+26.4.1`)
-- **Java**: `25`
-- **Environment**: Client-side only
 - **Author**: `Peruere666`
+- **Environment**: Client-side only (no server installation required)
+- **Architecture**: Shared pure-Java 8 `core/` library + 4-language single source of truth `common-lang/` (121 keys) + thin per-version adapters in `versions/`
 - **License**: [LGPL-3.0-or-later](LICENSE) (companion full GPLv3 text in [COPYING](COPYING))
+
+---
+
+## Supported Version Matrix
+
+| Minecraft | Loader | Release JAR | Java | Velocity / Trig Mode | `xpSeed` Sync | Highlights |
+| :--- | :--- | :--- | :---: | :--- | :--- | :--- |
+| **26.4.1** | Fabric (`0.170.1+26.4.1`) | `loomoffate-0.2.0+mc26.4.1-fabric.jar` | 25 | `LP_VEC3` + `MODERN_DOUBLE_ROUND` | Low 16 bits | Unobfuscated, `GuiGraphicsExtractor`, deferred tooltips |
+| **1.21.11** | Fabric (`0.141.7+1.21.11`) | `loomoffate-0.2.0+mc1.21.11-fabric.jar` | 21 | `LP_VEC3` + `MODERN_DOUBLE_TRUNC` | Low 16 bits | Matches 1.21.11 truncated double sine table, deferred tooltips |
+| **1.21.4** | Fabric (`0.119.4+1.21.4`) | `loomoffate-0.2.0+mc1.21.4-fabric.jar` | 21 | `SHORT_8000` + `CLASSIC_FLOAT_TRUNC` | Low 16 bits | `DataComponents`, immediate tooltip layering |
+| **1.21.1** | Fabric (`0.116.19+1.21.1`) | `loomoffate-0.2.0+mc1.21.1-fabric.jar` | 21 | `SHORT_8000` + `CLASSIC_FLOAT_TRUNC` | Low 16 bits | `Item.getEnchantmentValue()`, 3-arg `Rot` packet |
+| **1.20.1** | Fabric (`0.92.13+1.20.1`) | `loomoffate-0.2.0+mc1.20.1-fabric.jar` | 17 | `SHORT_8000` + `CLASSIC_FLOAT_TRUNC` | Low 16 bits | Classic `Enchantment` & NBT value protection |
+| **1.12.2** | **Forge** (`14.23.5.x`) | `loomoffate-0.2.0+mc1.12.2-forge.jar` | 8 | `SHORT_8000` + `CLASSIC_FLOAT_TRUNC` | Masked low-4 zero + short truncation | **0-Mixin, 0-reflection** (Netty pipeline sniffer + Forge events + `ForgeHooks.getEnchantPower`) |
 
 ---
 
 ## Key Features
 
-- **Zero-Dependency Custom `LpVec3` 48-bit RNG Solver**
-  - No external cracking libraries such as `latticg` are required; implements a pure-Java MC 26.4.1 `LpVec3` bidirectional codec, `VanillaDropPhysics` (with the 65536-entry sine lookup table), and a `BigInteger` FP-LLL + bidirectional Schnorr-Euchner sphere-enumeration solver.
-  - Combines three per-drop constraints—horizontal radius (`u2`), zero-crossing-safe 4-corner bounding-box angle (`u1`), and vertical velocity difference (`u3 - u4`)—to lock the 48-bit player RNG in just **3** straight-down drops by default, with stray-step gap fallback and automatic retry up to 4–5 drops.
-  - Explicit 5-state shadow RNG manager (Unsynced / Solving / Synced / Reverify / Desynced): risk events (sprinting, eating, XP orbs, damage, water) downgrade to `Reverify` instead of guessing step counts.
-- **Native Collapsible Enchanting Table Sidebar**
-  - Starry-night deep-blue theme rendered with MC 26.4.1's native `GuiGraphicsExtractor`; collapses into a compact `LoF +` badge and prevents accidental cursor-item drops when clicking the sidebar.
-  - Augmented tooltips reveal all hidden enchantments for every slot, while ready target slots are highlighted with a pulsing gold/emerald star frame.
-- **Zero-False-Positive Live Feasibility Diagnostics**
-  - Uses the server-synced `IN_ENCHANTING_TABLE` tag snapshot in pure Java to detect mutually exclusive enchantments, disjoint enchanting-power ranges, and insufficient bookshelves/slots in real time, with cached per-row compatibility previews and a dedicated **Anvil / Treasure only** section.
-- **Multi-Threaded Dual-Phase Async Search**
-  - Searches future drop counts in parallel (`CHUNK_SIZE = 256`), optionally evaluating **1 low-level pad enchant + drops** (`4d+1` / `4d+2`) combos to significantly reduce the required drops.
-- **Survival-Friendly Safe Auto-Drop Automation**
-  - Never sends direct inventory `THROW` clicks; refills the hotbar from the main inventory via `ContainerInput.SWAP` before dropping straight down, and supports multi-batch auto-pickup recycling when carrying fewer junk items than needed.
-  - Includes a 24-item default safe junk whitelist and 8-point `DataComponents` protection (custom name, enchantments, stored enchantments, container contents, bundle contents, armor trims, damage, unbreakable).
-  - Monitors movement, opened screens, damage, water, sprinting, and desyncs for instant safe abort, restoring your original pitch and hotbar slot afterwards.
-  - Client command for whitelist management: `/loomoffate junk add | remove | reset | list`.
+- **Zero-Dependency Custom 48-bit LCG RNG Solver**: Pure-Java 8 implementation supporting both `LP_VEC3` and `SHORT_8000` codecs, all three vanilla trig tables (`MODERN_DOUBLE_ROUND`, `MODERN_DOUBLE_TRUNC`, `CLASSIC_FLOAT_TRUNC`), and `BigInteger` FP-LLL + bidirectional Schnorr-Euchner enumeration. Locks the RNG in **3** drops on `26.4.1`/`1.21.11` or **4** drops on `1.12.2`–`1.21.4` by default (auto-retrying up to 5–6 drops).
+- **Explicit 5-State Shadow RNG Tracker**: Risk events (sprinting, eating, XP orbs, damage, water) downgrade status to `Reverify` rather than guessing steps.
+- **Collapsible Starry-Night Sidebar & Full Tooltips**: Shows all hidden enchantments on hover, highlights ready target slots with a pulsing gold/emerald star frame, and prevents accidental cursor-item drops.
+- **Zero-False-Positive Live Diagnostics**: Detects mutually exclusive enchantments, disjoint power ranges, and insufficient bookshelves in real time (supporting explicit per-level cost tables for `1.12.2` / `1.20.1`), plus a dedicated **Anvil / Treasure only** section.
+- **Multi-Threaded Dual-Phase Async Search & Safe Auto-Drop**: Parallel search with optional 1-pad-enchant combo (`4d+1`/`4d+2`), `SWAP`-only hotbar refill, multi-batch auto-recycling, modern (24) & legacy 1.12.2 (15) safe-junk defaults, metadata protection, instant hazard abort, and `/loomoffate junk add | remove | reset | list`.
 
 ---
 
-## Requirements & Installation
+## Repository Layout
 
-1. Install **Minecraft 26.4.1**, **Java 25**, and **Fabric Loader `>=0.20.1`**.
-2. Install **Fabric API** for MC 26.4.1 (tested with `0.170.1+26.4.1`).
-3. Place `loomoffate-0.1.0.jar` into your `.minecraft/mods/` folder and launch the game.
-
-## Quick Start
-
-1. Carry at least 3 safe junk items (e.g., cobblestone or dirt; editable via the sidebar **Safe Junk** manager or `/loomoffate junk`), stay still, and keep away from XP orbs.
-2. Open an enchanting table, place an enchantable item or book inside, and click **Solve Seed**.
-3. Once synced, pick desired/excluded enchantments, allowed slots, max drop limit, and whether to enable **Pad** combos, then click **Search**.
-4. When a plan is found, click **Auto-Drop**, reopen the table when done, and enchant the highlighted target slot.
+- `core/`: Shared pure-Java 8 library (zero MC / Fabric / Forge / Gson runtime dependencies)
+- `common-lang/`: 4-language single source of truth (`zh_cn`, `en_us`, `fr_fr`, `ru_ru`, 121 keys each; auto-converted to `.lang` for `1.12.2`)
+- `versions/`: Thin adapter modules for all 6 supported MC versions
+- `gradle/init-mirrors.gradle`: Unified mirror & local Maven cache init script
+- `build-all.ps1`: One-click build, test, archive, and 6-JAR audit script
+- `dist/`: Verified release JARs
 
 ---
 
-## Building from Source
+## Quick Start & Building
 
-Requires **JDK 25**:
+1. Drop the matching JAR from [GitHub Releases](https://github.com/Peruere666/LoomOfFate/releases) into `.minecraft/mods/` (Fabric builds require the matching Fabric API; Forge `1.12.2` is standalone with 0 Mixins).
+2. Carry at least 3–4 safe junk items, stay still away from XP orbs, open an enchanting table, and click **Solve Seed**.
+3. Pick desired/excluded enchantments, click **Search**, then **Auto-Drop** when a plan is found.
 
-```powershell
-# Windows (PowerShell)
-.\gradlew.bat clean test build
-```
-
-```bash
-# Linux / macOS
-./gradlew clean test build
-```
-
-The built JAR is written to `build/libs/loomoffate-0.1.0.jar`. For using a standalone portable JDK 25 without modifying system environment variables, see [README_BUILD.md](README_BUILD.md).
+For building all 6 versions from source via `build-all.ps1`, see [README_BUILD.md](README_BUILD.md).
 
 ---
 
@@ -80,7 +68,7 @@ The built JAR is written to `build/libs/loomoffate-0.1.0.jar`. For using a stand
 
 Special thanks to the Minecraft technical community and **Earthcomputer** (`EnchantmentCracker` / `clientcommands`) for early public research and documentation of Minecraft's player LCG and `xpSeed` mechanics.
 
-`LoomOfFate` is an **independent clean-room implementation** built for **Minecraft 26.4.1**: it does not copy or derive code from upstream RNG-cracking mods, and it does not depend on third-party solver libraries such as `latticg`.
+`LoomOfFate` is an **independent clean-room implementation**: it does not copy or derive code from upstream RNG-cracking mods, and it does not depend on third-party solver libraries such as `latticg`.
 
 ---
 

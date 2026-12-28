@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "loomoffate",
+  "version": "${version}",
+  "name": "LoomOfFate",
+  "description": "Client-side enchantment table RNG solver, predictor, and safe auto-drop helper for Minecraft 1.21.1.",
+  "authors": ["Peruere666"],
+  "contact": {
+    "homepage": "https://github.com/Peruere666/LoomOfFate",
+    "sources": "https://github.com/Peruere666/LoomOfFate",
+    "issues": "https://github.com/Peruere666/LoomOfFate/issues"
+  },
+  "license": "LGPL-3.0-or-later",
+  "environment": "client",
+  "entrypoints": { "client": ["com.loomoffate.LoomOfFateClient"] },
+  "mixins": ["loomoffate.mixins.json"],
+  "depends": { "fabricloader": ">=0.15.11", "minecraft": "~1.21.1", "java": ">=21", "fabric-api": "*" }
+}

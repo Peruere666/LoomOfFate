@@ -1,0 +1,416 @@
+package com.loomoffate.action;
+
+import com.loomoffate.config.ConfigManager;
+import com.loomoffate.config.LoomOfFateConfig;
+import com.loomoffate.enchant.SearchPlan;
+import com.loomoffate.rng.RngStatus;
+import com.loomoffate.rng.ShadowRngManager;
+import java.util.Optional;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.ClickType;
+
+import static com.loomoffate.action.ActionMessages.notifyBoth;
+import static com.loomoffate.action.ActionMessages.notifyOverlay;
+
+/**
+ * MC 1.21.11 Tick 驱动安全自动丢物执行器。
+ */
+public final class AutoDropExecutor {
+    private static final float DOWN_PITCH_DEG = 90.0f;
+    private static final int PITCH_SYNC_WAIT_TICKS = 1;
+    private static final int SWAP_SYNC_WAIT_TICKS = 1;
+
+    private final ShadowRngManager rngManager;
+    private final ConfigManager configManager;
+    private final TargetHighlightState highlightState;
+    private final ActionSafetyGuard safetyGuard = new ActionSafetyGuard();
+    private final BatchDropTracker tracker = new BatchDropTracker();
+
+    private ActionPhase phase = ActionPhase.IDLE;
+    private SearchPlan currentPlan;
+    private int tickCounter;
+    private int alignWaitTicks;
+    private int swapWaitTicks;
+    private boolean hasSavedPlayerState;
+    private float savedXRot;
+    private int savedSelectedSlot;
+    private ActionStatusSnapshot status = ActionStatusSnapshot.idle();
+
+    public AutoDropExecutor(
+        ShadowRngManager rngManager,
+        ConfigManager configManager,
+        TargetHighlightState highlightState
+    ) {
+        this.rngManager = rngManager;
+        this.configManager = configManager;
+        this.highlightState = highlightState;
+    }
+
+    public boolean startDropPlan(Minecraft mc, SearchPlan plan) {
+        if (mc == null || mc.player == null || mc.gameMode == null || mc.level == null || plan == null) {
+            return false;
+        }
+        LocalPlayer player = mc.player;
+        RngStatus rngStatus = rngManager.getStatus();
+        if (rngStatus == RngStatus.UNSYNCED || rngStatus == RngStatus.DESYNCED || rngStatus == RngStatus.SOLVING) {
+            notifyBoth(player, ActionSafetyGuard.ABORT_DESYNC);
+            status = new ActionStatusSnapshot(ActionPhase.IDLE, 0, 0, ActionSafetyGuard.ABORT_DESYNC, new Object[0]);
+            return false;
+        }
+
+        boolean samePlan = currentPlan == plan || plan.equals(highlightState.getActivePlan());
+        if (!samePlan) {
+            highlightState.setActivePlan(plan);
+        }
+        currentPlan = plan;
+
+        if (highlightState.getRemainingPrePads() > 0) {
+            phase = ActionPhase.WAITING_PAD_ENCHANT;
+            int remaining = highlightState.getRemainingDrops();
+            status = new ActionStatusSnapshot(phase, 0, remaining, "loomoffate.hud.pre_pad_needed", new Object[0]);
+            notifyBoth(player, status.messageKey());
+            return true;
+        }
+
+        int dropsNeeded = highlightState.getRemainingDrops();
+        if (dropsNeeded <= 0) {
+            finishDrops(player, plan);
+            return true;
+        }
+
+        LoomOfFateConfig config = configManager.get();
+        int availableJunk = JunkItemWhitelist.countAvailableInventoryJunk(player.getInventory(), config);
+        if (!tracker.canStart(availableJunk)) {
+            notifyBoth(player, ActionSafetyGuard.ABORT_NO_JUNK_DROP);
+            status = new ActionStatusSnapshot(ActionPhase.IDLE, 0, dropsNeeded, ActionSafetyGuard.ABORT_NO_JUNK_DROP, new Object[0]);
+            return false;
+        }
+
+        player.closeContainer();
+        if (!InventoryContext.isReady(mc, player)) {
+            status = new ActionStatusSnapshot(ActionPhase.IDLE, 0, dropsNeeded,
+                ActionSafetyGuard.ABORT_SCREEN_OPENED, new Object[0]);
+            notifyBoth(player, status.messageKey());
+            return false;
+        }
+        if (availableJunk < dropsNeeded) {
+            player.displayClientMessage(ActionMessages.notification("loomoffate.hud.multi_batch_started", availableJunk, dropsNeeded), false);
+        }
+
+        tracker.begin(plan.dropsRequired(), dropsNeeded);
+        tickCounter = 0;
+        swapWaitTicks = 0;
+        alignWaitTicks = PITCH_SYNC_WAIT_TICKS;
+        safetyGuard.captureAnchor(player.getX(), player.getY(), player.getZ(), player.getHealth());
+        capturePlayerState(player);
+
+        sendLookDownPacket(player);
+        phase = ActionPhase.DROP_ALIGNING;
+        updateProgressStatus(player);
+        return true;
+    }
+
+    public void cancel(Minecraft mc, String reasonKey) {
+        if (phase == ActionPhase.IDLE) {
+            return;
+        }
+        phase = ActionPhase.IDLE;
+        tracker.reset();
+        tickCounter = 0;
+        alignWaitTicks = 0;
+        swapWaitTicks = 0;
+        safetyGuard.reset();
+
+        if (mc != null && mc.player != null) {
+            restorePlayerState(mc.player);
+        } else {
+            clearSavedPlayerState();
+        }
+
+        String resolvedKey = (reasonKey == null || reasonKey.isEmpty())
+            ? ActionSafetyGuard.ABORT_USER_CANCEL
+            : reasonKey;
+        status = new ActionStatusSnapshot(ActionPhase.IDLE, 0, 0, resolvedKey, new Object[0]);
+        if (mc != null && mc.player != null) {
+            notifyBoth(mc.player, resolvedKey);
+            if (!ActionSafetyGuard.ABORT_DESYNC.equals(resolvedKey) && highlightState.getRemainingDrops() > 0) {
+                mc.player.displayClientMessage(ActionMessages.notification("loomoffate.hud.drop_paused_remaining", highlightState.getRemainingDrops()), false);
+            }
+        }
+    }
+
+    public void onClientTick(Minecraft mc) {
+        if (phase == ActionPhase.IDLE) {
+            return;
+        }
+        if (phase == ActionPhase.WAITING_PAD_ENCHANT) {
+            if (highlightState.getActivePlan() == null) {
+                phase = ActionPhase.IDLE;
+                status = ActionStatusSnapshot.idle();
+            }
+            return;
+        }
+        if (mc == null || mc.player == null || mc.gameMode == null || mc.level == null) {
+            cancel(mc, ActionSafetyGuard.ABORT_HAZARD);
+            return;
+        }
+
+        LocalPlayer player = mc.player;
+        if (highlightState.getRemainingDrops() <= 0) {
+            finishDrops(player, currentPlan);
+            return;
+        }
+
+        boolean screenOpen = !InventoryContext.isReady(mc, player);
+        Optional<String> abortReason = safetyGuard.checkState(
+            player.getX(), player.getY(), player.getZ(), player.getHealth(),
+            player.hurtTime, player.isAlive(), screenOpen,
+            player.isSprinting(), player.isInWater(), player.isUsingItem(),
+            rngManager.getStatus(), false, true
+        );
+        if (abortReason.isPresent()) {
+            cancel(mc, abortReason.get());
+            return;
+        }
+
+        LoomOfFateConfig config = configManager.get();
+        int intervalTicks = Math.clamp(
+            config.dropIntervalTicks,
+            LoomOfFateConfig.MIN_DROP_INTERVAL_TICKS,
+            LoomOfFateConfig.MAX_DROP_INTERVAL_TICKS
+        );
+
+        if (phase == ActionPhase.DROP_ALIGNING) {
+            player.setXRot(DOWN_PITCH_DEG);
+            if (alignWaitTicks > 0) {
+                alignWaitTicks--;
+                return;
+            }
+            phase = ActionPhase.DROP_RUNNING;
+            return;
+        }
+
+        if (phase == ActionPhase.DROP_WAITING_REFILL) {
+            boolean pitchDrifted = Math.abs(player.getXRot() - DOWN_PITCH_DEG) > 1.0e-4f;
+            if (pitchDrifted) {
+                sendLookDownPacket(player);
+            }
+            player.setXRot(DOWN_PITCH_DEG);
+
+            int availableJunk = JunkItemWhitelist.countAvailableInventoryJunk(player.getInventory(), config);
+            BatchDropTracker.RefillTickResult refillResult = tracker.tickWaitingRefill(availableJunk);
+            if (refillResult == BatchDropTracker.RefillTickResult.RESUME) {
+                swapWaitTicks = 0;
+                tickCounter = Math.max(0, intervalTicks - 1);
+                if (pitchDrifted) {
+                    alignWaitTicks = PITCH_SYNC_WAIT_TICKS;
+                    phase = ActionPhase.DROP_ALIGNING;
+                } else {
+                    phase = ActionPhase.DROP_RUNNING;
+                }
+                updateProgressStatus(player);
+                return;
+            }
+            if (refillResult == BatchDropTracker.RefillTickResult.TIMEOUT) {
+                pauseForRefillTimeout(player);
+                return;
+            }
+            if (tracker.shouldRefreshRefillHud()) {
+                updateWaitingRefillStatus(player);
+            }
+            return;
+        }
+
+        if (phase == ActionPhase.DROP_RUNNING) {
+            if (Math.abs(player.getXRot() - DOWN_PITCH_DEG) > 1.0e-4f) {
+                sendLookDownPacket(player);
+                alignWaitTicks = PITCH_SYNC_WAIT_TICKS;
+                phase = ActionPhase.DROP_ALIGNING;
+                return;
+            }
+            player.setXRot(DOWN_PITCH_DEG);
+
+            if (swapWaitTicks > 0) {
+                swapWaitTicks--;
+                return;
+            }
+
+            Inventory inv = player.getInventory();
+            if (JunkItemWhitelist.countAvailableInventoryJunk(inv, config) <= 0) {
+                enterWaitingRefill(player);
+                return;
+            }
+
+            int dropsPerCycle = Math.clamp(
+                config.dropsPerTick,
+                LoomOfFateConfig.MIN_DROPS_PER_TICK,
+                LoomOfFateConfig.MAX_DROPS_PER_TICK
+            );
+
+            tickCounter++;
+            if (tickCounter < intervalTicks) {
+                return;
+            }
+            tickCounter = 0;
+
+            for (int i = 0; i < dropsPerCycle && highlightState.getRemainingDrops() > 0; i++) {
+                int hotbarSlot = JunkItemWhitelist.findNextHotbarJunkSlot(inv, config);
+                if (hotbarSlot < 0) {
+                    int backpackSlot = JunkItemWhitelist.findNextBackpackJunkSlot(inv, config);
+                    if (backpackSlot < 0) {
+                        enterWaitingRefill(player);
+                        return;
+                    }
+                    if (player.containerMenu.containerId != player.inventoryMenu.containerId) {
+                        cancel(mc, ActionSafetyGuard.ABORT_SCREEN_OPENED);
+                        return;
+                    }
+                    int targetHotbar = JunkItemWhitelist.chooseSwapTargetHotbarSlot(inv, config);
+                    mc.gameMode.handleInventoryMouseClick(
+                        player.inventoryMenu.containerId,
+                        backpackSlot,
+                        targetHotbar,
+                        ClickType.SWAP,
+                        player
+                    );
+                    swapWaitTicks = SWAP_SYNC_WAIT_TICKS;
+                    break;
+                }
+
+                if (inv.selected != hotbarSlot) {
+                    inv.selected = hotbarSlot;
+                }
+                player.drop(false);
+                tracker.recordOneDrop();
+                highlightState.decrementRemainingDrops();
+            }
+
+            BatchDropTracker.PostDropDecision decision = tracker.evaluateAfterDropBatch(
+                highlightState.getRemainingDrops(),
+                swapWaitTicks > 0,
+                JunkItemWhitelist.countAvailableInventoryJunk(inv, config)
+            );
+            if (decision == BatchDropTracker.PostDropDecision.FINISH) {
+                finishDrops(player, currentPlan);
+                return;
+            }
+            if (decision == BatchDropTracker.PostDropDecision.WAIT_REFILL) {
+                enterWaitingRefill(player);
+                return;
+            }
+            updateProgressStatus(player);
+        }
+    }
+
+    public ActionStatusSnapshot getStatus() {
+        return status;
+    }
+
+    public boolean isRunning() {
+        return phase == ActionPhase.DROP_ALIGNING
+            || phase == ActionPhase.DROP_RUNNING
+            || phase == ActionPhase.DROP_WAITING_REFILL;
+    }
+
+    private void enterWaitingRefill(LocalPlayer player) {
+        tracker.enterWaitingRefill();
+        swapWaitTicks = 0;
+        tickCounter = 0;
+        phase = ActionPhase.DROP_WAITING_REFILL;
+        updateWaitingRefillStatus(player);
+    }
+
+    private void pauseForRefillTimeout(LocalPlayer player) {
+        int completed = tracker.completedDrops();
+        int total = tracker.planTotalDrops();
+        int remaining = highlightState.getRemainingDrops();
+        tracker.reset();
+        tickCounter = 0;
+        alignWaitTicks = 0;
+        swapWaitTicks = 0;
+        safetyGuard.reset();
+        restorePlayerState(player);
+        phase = ActionPhase.IDLE;
+        status = new ActionStatusSnapshot(
+            ActionPhase.IDLE, completed, total,
+            "loomoffate.hud.drop_paused_refill_timeout",
+            new Object[]{completed, total, remaining}
+        );
+        notifyBoth(player, status.messageKey(), status.messageArgs());
+    }
+
+    private void finishDrops(LocalPlayer player, SearchPlan plan) {
+        int total = Math.max(tracker.planTotalDrops(), plan != null ? plan.dropsRequired() : 0);
+        tracker.reset();
+        safetyGuard.reset();
+        restorePlayerState(player);
+        int targetDisplaySlot = plan != null ? plan.targetSlot() + 1 : 1;
+        if (plan != null && plan.needsFinalRefresh()) {
+            phase = ActionPhase.WAITING_PAD_ENCHANT;
+            status = new ActionStatusSnapshot(phase, total, total, "loomoffate.hud.refresh_needed", new Object[]{targetDisplaySlot});
+            notifyBoth(player, "loomoffate.hud.refresh_needed", targetDisplaySlot);
+        } else {
+            phase = ActionPhase.IDLE;
+            status = new ActionStatusSnapshot(phase, total, total, "loomoffate.hud.ready_to_enchant", new Object[]{targetDisplaySlot});
+            notifyBoth(player, "loomoffate.hud.ready_to_enchant", targetDisplaySlot);
+        }
+    }
+
+    private void updateProgressStatus(LocalPlayer player) {
+        status = new ActionStatusSnapshot(phase, tracker.completedDrops(), tracker.planTotalDrops(),
+            "loomoffate.hud.dropping_progress", new Object[]{tracker.completedDrops(), tracker.planTotalDrops()});
+        notifyOverlay(player, status.messageKey(), status.messageArgs());
+    }
+
+    private void updateWaitingRefillStatus(LocalPlayer player) {
+        int remaining = highlightState.getRemainingDrops();
+        status = new ActionStatusSnapshot(phase, tracker.completedDrops(), tracker.planTotalDrops(),
+            "loomoffate.hud.dropping_waiting_refill",
+            new Object[]{tracker.completedDrops(), tracker.planTotalDrops(), remaining, tracker.batchNumber()});
+        notifyOverlay(player, status.messageKey(), status.messageArgs());
+    }
+
+    private void capturePlayerState(LocalPlayer player) {
+        this.savedXRot = player.getXRot();
+        this.savedSelectedSlot = player.getInventory().selected;
+        this.hasSavedPlayerState = true;
+    }
+
+    private void restorePlayerState(LocalPlayer player) {
+        if (!hasSavedPlayerState || player == null) {
+            clearSavedPlayerState();
+            return;
+        }
+        float pitchToRestore = savedXRot;
+        int slotToRestore = savedSelectedSlot;
+        clearSavedPlayerState();
+
+        player.setXRot(pitchToRestore);
+        if (player.connection != null) {
+            player.connection.send(new ServerboundMovePlayerPacket.Rot(
+                player.getYRot(), pitchToRestore, player.onGround(), player.horizontalCollision
+            ));
+        }
+        if (slotToRestore >= 0 && slotToRestore < JunkItemWhitelist.HOTBAR_SIZE) {
+            player.getInventory().selected = slotToRestore;
+        }
+    }
+
+    private void clearSavedPlayerState() {
+        this.hasSavedPlayerState = false;
+        this.savedXRot = 0.0f;
+        this.savedSelectedSlot = 0;
+    }
+
+    private static void sendLookDownPacket(LocalPlayer player) {
+        player.setXRot(DOWN_PITCH_DEG);
+        if (player.connection != null) {
+            player.connection.send(new ServerboundMovePlayerPacket.Rot(
+                player.getYRot(), DOWN_PITCH_DEG, player.onGround(), player.horizontalCollision
+            ));
+        }
+    }
+}

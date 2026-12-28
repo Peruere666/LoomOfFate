@@ -1,0 +1,112 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.gtnewhorizons.retrofuturagradle' version '2.0.10'
+    id 'java'
+}
+
+version = "${project.mod_version}+mc1.12.2-forge"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(8)
+    }
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+minecraft {
+    mcVersion = '1.12.2'
+    mcpMappingChannel = 'stable'
+    mcpMappingVersion = '39'
+    injectedTags.put('VERSION', project.version.toString())
+}
+
+repositories {
+    mavenCentral()
+}
+
+configurations {
+    compileClasspath {
+        exclude group: 'org.lwjgl.lwjgl', module: 'lwjgl-platform'
+    }
+    testCompileClasspath {
+        exclude group: 'org.lwjgl.lwjgl', module: 'lwjgl-platform'
+    }
+    testRuntimeClasspath {
+        exclude group: 'org.lwjgl.lwjgl', module: 'lwjgl-platform'
+    }
+}
+
+dependencies {
+    implementation('com.loomoffate:loomoffate-core:0.2.0') {
+        transitive = false
+    }
+
+    testImplementation platform("org.junit:junit-bom:${project.junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def generatedLangDir = layout.buildDirectory.dir('generated-resources/assets/loomoffate/lang')
+def convertCommonLang = tasks.register('convertCommonLang') {
+    def srcDir = file('../../common-lang')
+    inputs.dir(srcDir)
+    outputs.dir(generatedLangDir)
+    doLast {
+        def outDir = generatedLangDir.get().asFile
+        outDir.mkdirs()
+        def slurper = new JsonSlurper()
+        srcDir.listFiles()?.findAll { it.name.endsWith('.json') }?.each { jsonFile ->
+            def map = slurper.parse(jsonFile, 'UTF-8') as Map
+            def outName = jsonFile.name.replace('.json', '.lang')
+            def sb = new StringBuilder()
+            map.each { k, v ->
+                def val = v.toString().replace('\r', '').replace('\n', '\\n')
+                sb.append(k).append('=').append(val).append('\n')
+            }
+            new File(outDir, outName).setText(sb.toString(), 'UTF-8')
+        }
+    }
+}
+
+processResources {
+    dependsOn(convertCommonLang)
+    inputs.property 'version', project.version
+    inputs.property 'mcversion', '1.12.2'
+    from(layout.buildDirectory.dir('generated-resources'))
+    filesMatching('mcmod.info') {
+        expand 'version': project.version, 'mcversion': '1.12.2'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.encoding = 'UTF-8'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        showStandardStreams = false
+    }
+}
+
+jar {
+    def archiveName = project.base.archivesName.get()
+    def coreBuild = gradle.includedBuild('core')
+    dependsOn coreBuild.task(':jar')
+    from({
+        zipTree(new File(coreBuild.projectDir, 'build/libs/loomoffate-core-0.2.0.jar'))
+    }) {
+        exclude 'META-INF/**'
+    }
+    from(files('../../LICENSE', '../../COPYING')) {
+        rename { "${it}_${archiveName}" }
+    }
+}

@@ -1,27 +1,23 @@
-# Gradle & Fabric Loom
-.gradle/
+# Build outputs & Gradle caches
+dist/
+**/build/
+**/.gradle/
 build/
-out/
-bin/
+.gradle/
 
-# Run directories & logs
-run/
-runs/
+# Runtime / logs / local scratch
+**/run/
+**/logs/
 logs/
 *.log
 *.log.gz
+PROGRESS.md
 
-# IDEs
+# IDE & OS
 .idea/
 *.iml
 *.ipr
 *.iws
 .vscode/
-.settings/
-.classpath
-.project
-
-# Local config & OS
-local.properties
 .DS_Store
 Thumbs.db

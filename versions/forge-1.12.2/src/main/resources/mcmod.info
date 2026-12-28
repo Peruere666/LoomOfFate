@@ -1,0 +1,16 @@
+[
+{
+  "modid": "loomoffate",
+  "name": "LoomOfFate",
+  "description": "Client-side enchantment table RNG solver, predictor, and safe auto-drop helper for Minecraft 1.12.2.",
+  "version": "${version}",
+  "mcversion": "${mcversion}",
+  "url": "https://github.com/Peruere666/LoomOfFate",
+  "updateUrl": "",
+  "authorList": ["Peruere666"],
+  "credits": "LGPL-3.0-or-later",
+  "logoFile": "",
+  "screenshots": [],
+  "dependencies": []
+}
+]
